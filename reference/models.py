@@ -4,6 +4,7 @@ Lookup data that used to be hardcoded in the mobile app
 screens). Admins manage it from the web portal; both clients read it from the
 `referenceData`, `districts` and `wards` GraphQL queries.
 """
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from core.models import AuditableModel
@@ -77,3 +78,36 @@ class PaymentMethod(LookupModel):
     """Payment channels offered to residents (M-Pesa, Airtel Money...)."""
     color = models.CharField(max_length=9, blank=True, help_text='Hex colour, e.g. #388E3C')
     logo = models.ImageField(upload_to='reference/payment_methods', blank=True)
+
+
+COLLECTION_RADIUS_VALIDATORS = [MinValueValidator(10), MaxValueValidator(5000)]
+DEFAULT_COLLECTION_RADIUS_METERS = 100
+
+
+class AppSettings(AuditableModel):
+    """
+    Single-row, admin-editable settings shared by the mobile app and the portal.
+    Always access through AppSettings.load().
+    """
+    default_collection_radius_meters = models.PositiveIntegerField(
+        default=DEFAULT_COLLECTION_RADIUS_METERS,
+        validators=COLLECTION_RADIUS_VALIDATORS,
+        help_text='How close (metres) a worker must be to a premises to log a collection. '
+                  'Project areas can override this.',
+    )
+
+    class Meta:
+        verbose_name = 'app settings'
+        verbose_name_plural = 'app settings'
+
+    def __str__(self):
+        return 'App settings'
+
+    def save(self, *args, **kwargs):
+        self.pk = 1  # singleton
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj

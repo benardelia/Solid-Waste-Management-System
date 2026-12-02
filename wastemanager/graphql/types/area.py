@@ -3,13 +3,28 @@ import graphene
 from wastemanager.models import ProjectArea, Registration, CollectionRecord
 
 
+def default_collection_radius(info):
+    """AppSettings, loaded once per request rather than once per area."""
+    ctx = info.context
+    if not hasattr(ctx, '_default_collection_radius'):
+        from reference.models import AppSettings
+        ctx._default_collection_radius = AppSettings.load().default_collection_radius_meters
+    return ctx._default_collection_radius
+
+
 class ProjectAreaType(DjangoObjectType):
     registration_count = graphene.Int()
     worker_count = graphene.Int()
+    effective_collection_radius_meters = graphene.Int(
+        description='Radius workers must be within to log a collection: the area override, else the system default.',
+    )
 
     class Meta:
         model = ProjectArea
-        fields = ("id", "uid", "name", "monthly_fee", "created_at", "updated_at")
+        fields = ("id", "uid", "name", "monthly_fee", "collection_radius_meters", "created_at", "updated_at")
+
+    def resolve_effective_collection_radius_meters(self, info):
+        return self.collection_radius_meters or default_collection_radius(info)
 
     def resolve_registration_count(self, info):
         if hasattr(self, 'n_registrations'):
