@@ -41,3 +41,21 @@ class RolePermissionTests(TestCase):
     def test_superuser_counts_as_admin(self):
         su = make_user('root', 'worker', is_superuser=True)
         self.assertEqual(gql('{ me { effectiveRole } }', su).data['me']['effectiveRole'], 'admin')
+
+
+class MyAssignedAreaTests(TestCase):
+    """The worker dashboard reads its area from `me`, not the cached Firestore profile."""
+    QUERY = 'query { me { id assignedArea { id name effectiveCollectionRadiusMeters } } }'
+
+    def test_worker_sees_assigned_area_with_radius(self):
+        area = ProjectArea.objects.create(name='Mbezi', monthly_fee=5000, collection_radius_meters=250)
+        worker = make_user('w1', area=area)
+        result = gql(self.QUERY, worker)
+        self.assertFalse(result.errors)
+        self.assertEqual(result.data['me']['assignedArea'],
+                         {'id': str(area.id), 'name': 'Mbezi', 'effectiveCollectionRadiusMeters': 250})
+
+    def test_unassigned_worker_gets_null_area(self):
+        result = gql(self.QUERY, make_user('w2'))
+        self.assertFalse(result.errors)
+        self.assertIsNone(result.data['me']['assignedArea'])
