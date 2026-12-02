@@ -92,6 +92,42 @@ class WastemanagerQueries(graphene.ObjectType):
         area_id=graphene.Int(), start_date=graphene.Date(), end_date=graphene.Date(),
     )
     get_area_monthly_stats = graphene.List(AreaMonthlyStatsType, area_id=graphene.Int())
+    map_registrations = graphene.List(
+        graphene.NonNull(RegistrationType),
+        area_id=graphene.Int(),
+        description='Every premises with a GPS position, unpaginated, for the admin map.',
+    )
+    map_collections = graphene.List(
+        graphene.NonNull(CollectionRecordType),
+        area_id=graphene.Int(),
+        days=graphene.Int(default_value=7),
+        description='Recent collections logged with the worker\'s GPS position (newest first, at most 2000).',
+    )
+
+    MAP_MAX_DAYS = 90
+    MAP_MAX_COLLECTIONS = 2000
+
+    @staticmethod
+    @require_roles(*STAFF_ROLES)
+    def resolve_map_registrations(root, info, area_id=None):
+        qs = Registration.objects.select_related('area').exclude(latitude=0, longitude=0).order_by('id')
+        if area_id:
+            qs = qs.filter(area_id=area_id)
+        return qs
+
+    @staticmethod
+    @require_roles(*STAFF_ROLES)
+    def resolve_map_collections(root, info, area_id=None, days=7):
+        days = max(1, min(days or 7, WastemanagerQueries.MAP_MAX_DAYS))
+        qs = (
+            CollectionRecord.objects.select_related('worker', 'registration', 'area')
+            .filter(worker_latitude__isnull=False, worker_longitude__isnull=False,
+                    timestamp__gte=timezone.now() - timedelta(days=days))
+            .order_by('-timestamp')
+        )
+        if area_id:
+            qs = qs.filter(area_id=area_id)
+        return qs[:WastemanagerQueries.MAP_MAX_COLLECTIONS]
 
     @staticmethod
     @authenticate_graphql_api
