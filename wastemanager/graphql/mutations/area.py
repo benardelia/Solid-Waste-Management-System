@@ -12,6 +12,7 @@ from wastemanager.graphql.types.area import ProjectAreaType, RegistrationType, C
 from core.graphql.auth_decorator import authenticate_mutation
 from core.permissions import require_roles
 from core.roles import AREA_MANAGER_ROLES, STAFF_ROLES
+from wastemanager.geo import distance_meters
 
 logger = logging.getLogger(__name__)
 
@@ -117,15 +118,31 @@ class LogCollection(graphene.Mutation):
         status           = graphene.String(required=True)
         amount_collected = graphene.Float(required=True)
         registration_id  = graphene.Int(required=False)
+        latitude         = graphene.Float(required=False, description="Worker's GPS position when logging")
+        longitude        = graphene.Float(required=False)
 
     collection = graphene.Field(CollectionRecordType)
     success    = graphene.Boolean()
 
     @authenticate_mutation
-    def mutate(self, info, area_id, status, amount_collected, registration_id=None):
+    def mutate(self, info, area_id, status, amount_collected, registration_id=None, latitude=None, longitude=None):
         validate_collection_status(status)
         if amount_collected < 0:
             raise GraphQLError('Amount collected cannot be negative')
+
+        # Server-side radius check. Older app versions don't send GPS; they are
+        # still accepted (the app checks locally) but leave no distance audit.
+        distance = None
+        if registration_id and latitude is not None and longitude is not None:
+            reg = Registration.objects.select_related('area').filter(id=registration_id).first()
+            if reg is None:
+                raise GraphQLError('Registration not found')
+            distance = distance_meters(latitude, longitude, reg.latitude, reg.longitude)
+            radius = reg.area.effective_collection_radius_meters
+            if distance > radius:
+                raise GraphQLError(
+                    f'Too far away ({distance:.0f} m). You must be within {radius} m of this location.'
+                )
         try:
             with transaction.atomic():
                 now = timezone.now()
@@ -136,6 +153,9 @@ class LogCollection(graphene.Mutation):
                     status=status,
                     amount_collected=amount_collected,
                     timestamp=now,
+                    worker_latitude=latitude,
+                    worker_longitude=longitude,
+                    distance_meters=distance,
                 )
 
                 # Update the registration's last collection tracking fields
@@ -159,14 +179,18 @@ class SaveProjectArea(graphene.Mutation):
         id = graphene.Int()
         name = graphene.String(required=True)
         monthly_fee = graphene.Float(required=True)
+        collection_radius_meters = graphene.Int(description='Area override; omit to leave unchanged')
+        clear_collection_radius = graphene.Boolean(description='True = use the system default again')
 
     area = graphene.Field(ProjectAreaType)
     success = graphene.Boolean()
 
     @require_roles(*AREA_MANAGER_ROLES)
-    def mutate(self, info, name, monthly_fee, id=None):
+    def mutate(self, info, name, monthly_fee, id=None, collection_radius_meters=None, clear_collection_radius=False):
         if monthly_fee < 0:
             raise GraphQLError('Monthly fee cannot be negative')
+        if collection_radius_meters is not None and not 10 <= collection_radius_meters <= 5000:
+            raise GraphQLError('Collection radius must be between 10 and 5000 metres')
         name = name.strip()
         if ProjectArea.objects.filter(name__iexact=name).exclude(id=id).exists():
             raise GraphQLError(f'An area named "{name}" already exists')
@@ -175,6 +199,10 @@ class SaveProjectArea(graphene.Mutation):
             raise GraphQLError('Area not found')
         area.name = name
         area.monthly_fee = Decimal(str(monthly_fee))
+        if clear_collection_radius:
+            area.collection_radius_meters = None
+        elif collection_radius_meters is not None:
+            area.collection_radius_meters = collection_radius_meters
         area.save()
         return SaveProjectArea(area=area, success=True)
 

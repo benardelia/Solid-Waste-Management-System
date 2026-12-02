@@ -1,3 +1,4 @@
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from core.models import AuditableModel, User
 
@@ -5,9 +6,21 @@ from core.models import AuditableModel, User
 class ProjectArea(AuditableModel):
     name = models.CharField(max_length=255)
     monthly_fee = models.DecimalField(max_digits=10, decimal_places=2)
+    collection_radius_meters = models.PositiveIntegerField(
+        null=True, blank=True,
+        validators=[MinValueValidator(10), MaxValueValidator(5000)],
+        help_text='Overrides the system default collection radius for this area. Empty = use the default.',
+    )
 
     def __str__(self):
         return self.name
+
+    @property
+    def effective_collection_radius_meters(self) -> int:
+        if self.collection_radius_meters:
+            return self.collection_radius_meters
+        from reference.models import AppSettings
+        return AppSettings.load().default_collection_radius_meters
 
 
 class Registration(AuditableModel):
@@ -73,6 +86,12 @@ class CollectionRecord(AuditableModel):
     status           = models.CharField(max_length=20, choices=STATUS_CHOICES)
     amount_collected = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
     is_synced        = models.BooleanField(default=True)
+
+    # Where the worker was when logging, and how far that was from the premises.
+    # Null for records from app versions that don't send GPS.
+    worker_latitude  = models.FloatField(null=True, blank=True)
+    worker_longitude = models.FloatField(null=True, blank=True)
+    distance_meters  = models.FloatField(null=True, blank=True)
 
     def __str__(self):
         entity = self.registration.owner_name if self.registration else "Unknown"

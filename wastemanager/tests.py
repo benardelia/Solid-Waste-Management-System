@@ -67,3 +67,61 @@ class WasteManagerTests(TestCase):
         self.assertEqual((d['totalRegistrations'], d['visits'], d['activeWorkers']), (1, 1, 1))
         self.assertEqual((d['expectedAmount'], d['collectedAmount'], d['collectionRate']), (10000.0, 5000.0, 50.0))
         self.assertEqual(sum(p['visits'] for p in d['trend']), 1)
+
+
+class CollectionRadiusTests(TestCase):
+    LOG = '''mutation($a:Int!,$r:Int,$lat:Float,$lng:Float){ logCollection(areaId:$a, registrationId:$r, status:"collected",
+        amountCollected:5000, latitude:$lat, longitude:$lng){ success } }'''
+    CONFIG = '{ appSettings { defaultCollectionRadiusMeters } getAllAreas { id collectionRadiusMeters effectiveCollectionRadiusMeters } }'
+
+    def setUp(self):
+        self.area = ProjectArea.objects.create(name='Chamwino', monthly_fee=5000)
+        self.worker = make_user('worker', 'worker', self.area)
+        self.admin = make_user('admin', 'admin')
+        self.reg = Registration.objects.create(owner_name='Asha', district='d', ward='w', village='v', waste_bin_present='yes',
+                                               latitude=-6.15000, longitude=35.75000, area=self.area)
+
+    def area_cfg(self, user):
+        d = gql(self.CONFIG, user).data
+        return d['appSettings']['defaultCollectionRadiusMeters'], d['getAllAreas'][0]
+
+    def test_default_is_100_and_areas_inherit_it(self):
+        default, area = self.area_cfg(self.worker)
+        self.assertEqual(default, 100)
+        self.assertEqual((area['collectionRadiusMeters'], area['effectiveCollectionRadiusMeters']), (None, 100))
+
+    def test_only_admin_changes_default_and_areas_follow(self):
+        q = 'mutation($m:Int){ updateAppSettings(defaultCollectionRadiusMeters:$m){ appSettings { defaultCollectionRadiusMeters } } }'
+        self.assertTrue(gql(q, self.worker, m=250).errors)
+        self.assertIn('between 10 and 5000', gql(q, self.admin, m=5).errors[0])
+        self.assertFalse(gql(q, self.admin, m=250).errors)
+        self.assertEqual(self.area_cfg(self.worker)[1]['effectiveCollectionRadiusMeters'], 250)
+
+    def test_area_override_set_and_cleared(self):
+        q = 'mutation($id:Int,$r:Int,$c:Boolean){ saveProjectArea(id:$id, name:"Chamwino", monthlyFee:5000, collectionRadiusMeters:$r, clearCollectionRadius:$c){ area { effectiveCollectionRadiusMeters } } }'
+        r = gql(q, self.admin, id=self.area.id, r=40)
+        self.assertEqual(r.data['saveProjectArea']['area']['effectiveCollectionRadiusMeters'], 40)
+        # saving without the radius arg keeps the override
+        self.assertEqual(gql(q, self.admin, id=self.area.id).data['saveProjectArea']['area']['effectiveCollectionRadiusMeters'], 40)
+        self.assertEqual(gql(q, self.admin, id=self.area.id, c=True).data['saveProjectArea']['area']['effectiveCollectionRadiusMeters'], 100)
+
+    def test_server_rejects_collection_outside_radius(self):
+        # ~0.002° latitude ≈ 222 m away
+        r = gql(self.LOG, self.worker, a=self.area.id, r=self.reg.id, lat=-6.152, lng=35.75)
+        self.assertIn('Too far away (222 m)', r.errors[0])
+        self.assertIn('within 100 m', r.errors[0])
+        self.assertEqual(CollectionRecord.objects.count(), 0)
+
+    def test_area_override_allows_wider_radius_and_distance_is_stored(self):
+        self.area.collection_radius_meters = 300
+        self.area.save()
+        r = gql(self.LOG, self.worker, a=self.area.id, r=self.reg.id, lat=-6.152, lng=35.75)
+        self.assertTrue(r.data['logCollection']['success'], r.errors)
+        rec = CollectionRecord.objects.get()
+        self.assertAlmostEqual(rec.distance_meters, 222.4, delta=1)
+        self.assertEqual((rec.worker_latitude, rec.worker_longitude), (-6.152, 35.75))
+
+    def test_older_apps_without_gps_still_accepted(self):
+        r = gql(self.LOG, self.worker, a=self.area.id, r=self.reg.id)
+        self.assertTrue(r.data['logCollection']['success'])
+        self.assertIsNone(CollectionRecord.objects.get().distance_meters)

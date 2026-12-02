@@ -6,7 +6,7 @@ from graphql import GraphQLError
 from core.permissions import require_roles
 from core.roles import REFERENCE_MANAGER_ROLES, ROLE_CHOICES
 
-from .models import District, EntityType, PaymentMethod, Region, Ward
+from .models import AppSettings, District, EntityType, PaymentMethod, Region, Ward
 
 
 class OptionType(graphene.ObjectType):
@@ -63,6 +63,12 @@ class PaymentMethodType(DjangoObjectType):
         return info.context.build_absolute_uri(self.logo.url) if self.logo else None
 
 
+class AppSettingsType(DjangoObjectType):
+    class Meta:
+        model = AppSettings
+        fields = ('default_collection_radius_meters', 'updated_at')
+
+
 class ReferenceDataType(graphene.ObjectType):
     """Every dropdown list the clients need, in one round-trip."""
     entity_types = graphene.List(graphene.NonNull(EntityTypeType), required=True)
@@ -84,6 +90,7 @@ class ReferenceQueries(graphene.ObjectType):
         ReferenceDataType, required=True,
         include_inactive=graphene.Boolean(default_value=False),
     )
+    app_settings = graphene.Field(AppSettingsType, required=True)
     regions = graphene.List(graphene.NonNull(RegionType), required=True)
     districts = graphene.List(
         graphene.NonNull(DistrictType), required=True,
@@ -116,6 +123,11 @@ class ReferenceQueries(graphene.ObjectType):
             complaint_priorities=options(Complaint.PRIORITY_CHOICES),
             complaint_sources=options(Complaint.SOURCE_CHOICES),
         )
+
+    @staticmethod
+    @require_roles()
+    def resolve_app_settings(root, info):
+        return AppSettings.load()
 
     @staticmethod
     @require_roles()
@@ -257,7 +269,25 @@ class DeleteWard(graphene.Mutation):
         return DeleteWard(success=bool(deleted))
 
 
+class UpdateAppSettings(graphene.Mutation):
+    class Arguments:
+        default_collection_radius_meters = graphene.Int()
+
+    app_settings = graphene.Field(AppSettingsType)
+
+    @require_roles(*REFERENCE_MANAGER_ROLES)
+    def mutate(self, info, default_collection_radius_meters=None):
+        settings_obj = AppSettings.load()
+        if default_collection_radius_meters is not None:
+            if not 10 <= default_collection_radius_meters <= 5000:
+                raise GraphQLError('Collection radius must be between 10 and 5000 metres')
+            settings_obj.default_collection_radius_meters = default_collection_radius_meters
+        settings_obj.save()
+        return UpdateAppSettings(app_settings=settings_obj)
+
+
 class ReferenceMutations(graphene.ObjectType):
+    update_app_settings = UpdateAppSettings.Field()
     save_entity_type = SaveEntityType.Field()
     save_payment_method = SavePaymentMethod.Field()
     save_district = SaveDistrict.Field()
