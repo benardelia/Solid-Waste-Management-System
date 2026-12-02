@@ -71,3 +71,43 @@ class ComplaintFlowTests(TestCase):
         r = gql('{ complaintStats { total open byCategory { key count } } }', self.officer)
         self.assertEqual(r.data['complaintStats']['open'], 1)
         self.assertEqual(r.data['complaintStats']['byCategory'][0], {'key': 'overflowing-bin', 'count': 1})
+
+
+class ComplaintPhotoUploadTests(TestCase):
+    """The mobile app uploads photos to /api/complaints/<id>/photo/ after creating the complaint."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from complaints.models import Complaint, ComplaintCategory
+        self.reporter = make_user('reporter')
+        category = ComplaintCategory.objects.create(code='bins', name='Bins')
+        self.complaint = Complaint.objects.create(category=category, title='Bins', description='x', reported_by=self.reporter)
+        self.client = APIClient()
+
+    def _image(self, name='p.jpg', size=(20, 20)):
+        import io
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        buf = io.BytesIO()
+        Image.new('RGB', size, 'green').save(buf, 'JPEG')
+        return SimpleUploadedFile(name, buf.getvalue(), content_type='image/jpeg')
+
+    def test_reporter_can_attach_photo(self):
+        import tempfile
+        self.client.force_authenticate(self.reporter)
+        with tempfile.TemporaryDirectory() as media, self.settings(MEDIA_ROOT=media):
+            res = self.client.post(f'/api/complaints/{self.complaint.id}/photo/', {'photo': self._image()}, format='multipart')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertIn('/media/complaints/photos/', res.json()['photoUrl'])
+
+    def test_unrelated_worker_cannot_attach_photo(self):
+        self.client.force_authenticate(make_user('stranger'))
+        res = self.client.post(f'/api/complaints/{self.complaint.id}/photo/', {'photo': self._image()}, format='multipart')
+        self.assertEqual(res.status_code, 404)
+
+    def test_non_image_rejected(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.client.force_authenticate(self.reporter)
+        res = self.client.post(f'/api/complaints/{self.complaint.id}/photo/',
+                               {'photo': SimpleUploadedFile('a.txt', b'hello', content_type='text/plain')}, format='multipart')
+        self.assertEqual(res.status_code, 400)

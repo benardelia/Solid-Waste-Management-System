@@ -17,8 +17,9 @@ Including another URLconf
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import include, path, re_path
 from django.views.decorators.csrf import csrf_exempt
+from django.views.static import serve
 from core.graphql.auth_decorator import JWTGraphQLView
 
 urlpatterns = [
@@ -33,3 +34,11 @@ urlpatterns = [
 
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+else:
+    # Uploads (complaint photos, payment-method logos). `static()` is a no-op
+    # without DEBUG and there is no separate media server in front of gunicorn,
+    # so Django serves them itself. Fine at this volume; move to nginx or object
+    # storage if traffic grows.
+    urlpatterns += [
+        re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT}),
+    ]
