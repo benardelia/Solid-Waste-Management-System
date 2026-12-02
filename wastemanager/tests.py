@@ -125,3 +125,47 @@ class CollectionRadiusTests(TestCase):
         r = gql(self.LOG, self.worker, a=self.area.id, r=self.reg.id)
         self.assertTrue(r.data['logCollection']['success'])
         self.assertIsNone(CollectionRecord.objects.get().distance_meters)
+
+
+class MapQueryTests(TestCase):
+    """Admin portal map: premises with GPS, and recent collections with the worker's position."""
+    REGS = 'query($a:Int){ mapRegistrations(areaId:$a){ id ownerName latitude longitude lastCollectionStatus area { id } } }'
+    COLS = 'query($a:Int,$d:Int){ mapCollections(areaId:$a, days:$d){ id workerLatitude workerLongitude distanceMeters } }'
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        self.a1 = ProjectArea.objects.create(name='A1', monthly_fee=5000)
+        self.a2 = ProjectArea.objects.create(name='A2', monthly_fee=5000)
+        self.admin = make_user('admin', 'admin')
+        self.worker = make_user('worker', 'worker', self.a1)
+        mk = lambda name, area, lat, lng: Registration.objects.create(  # noqa: E731
+            owner_name=name, district='d', ward='w', village='v', waste_bin_present='yes',
+            latitude=lat, longitude=lng, area=area)
+        self.r1 = mk('Asha', self.a1, -6.15, 35.75)
+        mk('NoGps', self.a1, 0, 0)
+        mk('Other', self.a2, -6.2, 35.8)
+        now = timezone.now()
+        log = lambda when, lat: CollectionRecord.objects.create(  # noqa: E731
+            worker=self.worker, registration=self.r1, area=self.a1, timestamp=when, status='collected',
+            worker_latitude=lat, worker_longitude=35.75 if lat else None, distance_meters=12 if lat else None)
+        self.recent = log(now - timedelta(days=1), -6.1501)
+        log(now - timedelta(days=30), -6.1502)   # too old for the default 7 days
+        log(now - timedelta(days=1), None)       # no GPS (older app version)
+
+    def test_registrations_skip_missing_gps_and_filter_by_area(self):
+        res = gql(self.REGS, self.admin)
+        self.assertFalse(res.errors)
+        self.assertEqual(sorted(r['ownerName'] for r in res.data['mapRegistrations']), ['Asha', 'Other'])
+        res = gql(self.REGS, self.admin, a=self.a1.id)
+        self.assertEqual([r['ownerName'] for r in res.data['mapRegistrations']], ['Asha'])
+
+    def test_collections_only_recent_with_gps(self):
+        res = gql(self.COLS, self.admin, a=self.a1.id)
+        self.assertFalse(res.errors)
+        self.assertEqual([c['id'] for c in res.data['mapCollections']], [str(self.recent.id)])
+        self.assertEqual(len(gql(self.COLS, self.admin, a=self.a1.id, d=60).data['mapCollections']), 2)
+
+    def test_workers_cannot_use_admin_map(self):
+        self.assertTrue(gql(self.REGS, self.worker).errors)
+        self.assertTrue(gql(self.COLS, self.worker).errors)
